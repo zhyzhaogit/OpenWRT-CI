@@ -1,0 +1,31 @@
+# 替换 samba4 为更轻量的内核态 ksmbd
+CONFIG_PACKAGE_luci-app-samba4=n
+CONFIG_PACKAGE_samba4-server=n
+CONFIG_PACKAGE_luci-app-ksmbd=y
+
+# 主力透明代理 OpenClash (配合完整版 dnsmasq-full)
+CONFIG_PACKAGE_dnsmasq=n
+CONFIG_PACKAGE_dnsmasq-full=y
+CONFIG_PACKAGE_luci-app-openclash=y
+
+# 异地组网 ZeroTier
+CONFIG_PACKAGE_luci-app-zerotier=y
+
+# MQTT Broker (Home Assistant)
+CONFIG_PACKAGE_mosquitto-nossl=y
+
+# 网页终端
+CONFIG_PACKAGE_luci-app-ttyd=y
+
+# USB 手机共享流量自动主备切换 / 多线管理
+CONFIG_PACKAGE_luci-app-mwan3=y
+CONFIG_PACKAGE_libimobiledevice-utils=y
+
+# 实时流量监控 Bandix & eMMC 健康度
+CONFIG_PACKAGE_bandix=y
+CONFIG_PACKAGE_luci-app-bandix=y
+CONFIG_PACKAGE_luci-app-emmc-health=y
+
+# 双主题共存 (argon 已设为默认，额外保留 vantage 方便随时切换)
+CONFIG_PACKAGE_luci-theme-vantage=y
+CONFIG_PACKAGE_luci-app-vantage=y
