@@ -25,7 +25,7 @@ CONFIG_PACKAGE_luci-app-lucky=y
 CONFIG_PACKAGE_mosquitto-nossl=y
 CONFIG_PACKAGE_luci-app-mosquitto=y
 
-# 实时流量监控、历史图表统计、eMMC 健康度、文件与测速工具
+# 实时流量监控、历史图表统计、eMMC 健康度、文件工具
 CONFIG_PACKAGE_bandix=y
 CONFIG_PACKAGE_luci-app-bandix=y
 CONFIG_PACKAGE_luci-app-emmc-health=y
@@ -38,7 +38,6 @@ CONFIG_PACKAGE_collectd-mod-memory=y
 CONFIG_PACKAGE_collectd-mod-network=y
 CONFIG_PACKAGE_collectd-mod-rrdtool=y
 CONFIG_PACKAGE_luci-app-quickfile=y
-CONFIG_PACKAGE_luci-app-netspeedtest=y
 CONFIG_PACKAGE_luci-app-openlist2=y
 
 # USB 手机共享流量自动主备切换、ZRAM 与系统工具
