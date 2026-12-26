@@ -4,23 +4,34 @@
 name: Cache-Clean
 
 on:
-  #自动清理：每周一早上4点
-  schedule:
-    - cron: 12 12 * * 0
-  #手动清理
   workflow_dispatch:
+    inputs:
+      cache_id:
+        description: '留空列出当前分支的构建缓存，填写数字 ID 仅删除该项'
+        type: string
+        required: false
 
-permissions: write-all
-
-env:
-  GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
+permissions:
+  actions: write
 
 jobs:
   cleanup:
+    if: github.ref_type == 'branch'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Projects
-        uses: actions/checkout@main
-
-      - name: Cache Clean
-        run: gh cache delete --all
+      - name: Inspect or remove a single build cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CACHE_ID: ${{ inputs.cache_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$CACHE_ID" ]]; then
+            gh cache list --ref "$GITHUB_REF" --key wrt- --limit 100 --json id,key,lastAccessedAt
+            exit 0
+          fi
+          [[ "$CACHE_ID" =~ ^[0-9]+$ ]] || { echo 'Expected a numeric cache ID'; exit 1; }
+          ids=$(gh cache list --ref "$GITHUB_REF" --key wrt- --limit 100 --json id --jq '.[].id')
+          grep -Fxq "$CACHE_ID" <<< "$ids" || { echo 'No matching build cache on this branch'; exit 1; }
+          gh cache delete "$CACHE_ID"

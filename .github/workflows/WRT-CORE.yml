@@ -10,6 +10,13 @@ on:
       WRT_CONFIG:
         required: true
         type: string
+      WRT_VARIANT:
+        type: string
+      WRT_CANDIDATE:
+        type: boolean
+        default: false
+      WRT_SOURCE_SHA:
+        type: string
       WRT_THEME:
         required: true
         type: string
@@ -46,7 +53,8 @@ on:
         type: boolean
 
 env:
-  GITHUB_TOKEN: ${{secrets.GITHUB_TOKEN}}
+  WRT_VARIANT: ${{inputs.WRT_VARIANT}}
+  WRT_SOURCE_SHA: ${{inputs.WRT_SOURCE_SHA}}
   WRT_CONFIG: ${{inputs.WRT_CONFIG}}
   WRT_THEME: ${{inputs.WRT_THEME}}
   WRT_NAME: ${{inputs.WRT_NAME}}
@@ -64,12 +72,20 @@ jobs:
   core:
     name: ${{inputs.WRT_SOURCE}}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
+      release_tag: ${{steps.package.outputs.release_tag}}
+      artifact: ${{steps.package.outputs.artifact}}
+      source_sha: ${{steps.clone-code.outputs.source_sha}}
+      kernel: ${{steps.package.outputs.kernel}}
       cache_prefix: ${{steps.initialize-values.outputs.cache_prefix}}
       cache_key: ${{steps.clone-code.outputs.cache_key}}
     steps:
       - name: Checkout Projects
-        uses: actions/checkout@main
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
 
       - name: Initialization Environment
         env:
@@ -101,7 +117,7 @@ jobs:
           WRT_CACHE_SOURCE=${WRT_SOURCE//\//-}
           WRT_CACHE_BRANCH=${WRT_BRANCH//\//-}
           WRT_CACHE_TARGET="$WRT_TARGET-$WRT_SUBTARGET"
-          WRT_CACHE_PREFIX="wrt-$WRT_CACHE_SOURCE-$WRT_CACHE_BRANCH-$WRT_CACHE_TARGET"
+          WRT_CACHE_PREFIX="wrt-core-rust-$WRT_CACHE_SOURCE-$WRT_CACHE_BRANCH-$WRT_CACHE_TARGET"
           WRT_WIFI=$(grep -oE 'WIFI-(YES|NO)$' <<< "${WRT_CONFIG^^}" || true); WRT_WIFI=${WRT_WIFI:-none}
 
           {
@@ -113,18 +129,26 @@ jobs:
             echo "WRT_SUBTARGET=$WRT_SUBTARGET"
             echo "WRT_TARGET=$WRT_TARGET"
             echo "WRT_WIFI=$WRT_WIFI"
-            echo "WRT_KVER=none"
-            echo "WRT_LIST=none"
           } >> "$GITHUB_ENV"
           echo "cache_prefix=$WRT_CACHE_PREFIX" >> "$GITHUB_OUTPUT"
 
       - name: Clone Code
         id: clone-code
         run: |
-          git clone --depth=1 --single-branch --branch $WRT_BRANCH $WRT_REPO ./wrt/
+          git clone --depth=1 --single-branch --branch "$WRT_BRANCH" "$WRT_REPO" ./wrt/
 
           cd ./wrt/
+          if [[ -n "$WRT_SOURCE_SHA" ]]; then
+            [[ "$WRT_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid source SHA"; exit 1; }
+            if [[ "$(git rev-parse HEAD)" != "$WRT_SOURCE_SHA" ]]; then
+              git fetch --depth=1 origin "$WRT_SOURCE_SHA"
+              git checkout --detach "$WRT_SOURCE_SHA"
+            fi
+          fi
           WRT_HASH=$(git rev-parse HEAD)
+          echo "source_sha=$WRT_HASH" >> "$GITHUB_OUTPUT"
+          printf 'ci %s %s %s\nsource %s %s %s\n' "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$GITHUB_SHA" \
+            "$WRT_SOURCE" "$WRT_BRANCH" "$WRT_HASH" > sources.txt
           echo "WRT_HASH=$WRT_HASH" >> $GITHUB_ENV
           echo "WRT_CACHE_KEY=$WRT_CACHE_PREFIX-$WRT_HASH" >> $GITHUB_ENV
           echo "cache_key=$WRT_CACHE_PREFIX-$WRT_HASH" >> "$GITHUB_OUTPUT"
@@ -144,7 +168,7 @@ jobs:
       - name: Restore Build Cache
         id: cache-restore
         if: ${{ !inputs.WRT_TEST }}
-        uses: actions/cache/restore@main
+        uses: actions/cache/restore@3edfce9056124e459a23f683a21433670d47daca
         with:
           key: ${{env.WRT_CACHE_KEY}}
           restore-keys: ${{env.WRT_CACHE_PREFIX}}-
@@ -169,6 +193,11 @@ jobs:
 
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          for feed in feeds/*/; do
+            [[ -e "$feed.git" ]] || continue
+            revision=$(git -C "$feed" rev-parse HEAD)
+            printf 'feed %s %s\n' "${feed%/}" "$revision" >> sources.txt
+          done
 
       - name: Custom Packages
         run: |
@@ -191,7 +220,11 @@ jobs:
           $GITHUB_WORKSPACE/Scripts/Settings.sh
           $GITHUB_WORKSPACE/.github/scripts/prepare-build-host.sh
 
-          make defconfig -j$(nproc) && make clean -j$(nproc)
+          make defconfig -j"$(nproc)"
+          if [[ "$WRT_VARIANT" == NIKKI ]]; then
+            bash "$GITHUB_WORKSPACE/.github/scripts/check-nikki.sh" .config
+          fi
+          make clean -j"$(nproc)"
 
       - name: Download Packages
         if: ${{ !inputs.WRT_TEST }}
@@ -220,7 +253,7 @@ jobs:
       - name: Upload Build Reports
         if: ${{ !inputs.WRT_TEST && always() }}
         continue-on-error: true
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: build-reports-${{env.WRT_CONFIG}}-${{env.WRT_INFO}}-${{github.run_attempt}}
           path: ./build-reports/
@@ -228,7 +261,7 @@ jobs:
 
       - name: Save Build Cache
         if: ${{ !inputs.WRT_TEST && success() && steps.cache-restore.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@main
+        uses: actions/cache/save@3edfce9056124e459a23f683a21433670d47daca
         with:
           key: ${{env.WRT_CACHE_KEY}}
           path: |
@@ -249,59 +282,98 @@ jobs:
           echo "======================="
 
       - name: Package Firmware
+        id: package
+        shell: bash
         run: |
-          cd ./wrt/ && mkdir ./upload/
-
-          cp -f ./.config ./upload/Config-"$WRT_CONFIG"-"$WRT_INFO"-"$WRT_BRANCH"-"$WRT_DATE".txt
-
-          if [[ "$WRT_TEST" != 'true' ]]; then
-            echo "WRT_KVER=$(find ./bin/targets/ -type f -name "*.manifest" -exec grep -oP '^kernel - \K[\d\.]+' {} \;)" >> $GITHUB_ENV
-            echo "WRT_LIST=$(find ./bin/targets/ -type f -name "*.manifest" -exec grep -oP '^luci-(app|theme)[^ ]*' {} \; | tr '\n' ' ')" >> $GITHUB_ENV
-
-            find ./bin/targets/ -iregex ".*\(buildinfo\|json\|sha256sums\|packages\)$" -exec rm -rf {} +
-
-            for FILE in $(find ./bin/targets/ -type f -iname "*$WRT_TARGET*") ; do
-              EXT=$(basename $FILE | cut -d '.' -f 2-)
-              NAME=$(basename $FILE | cut -d '.' -f 1 | grep -io "\($WRT_TARGET\).*")
-              NEW_FILE="$NAME"-"$WRT_INFO"-"$WRT_BRANCH"-"$WRT_WIFI"-"$WRT_DATE"."$EXT"
-              mv -f $FILE ./upload/$NEW_FILE
-            done
-
-            find ./bin/targets/ -type f -exec mv -f {} ./upload/ \;
-
-            make clean -j$(nproc)
+          set -euo pipefail
+          cd wrt
+          mkdir upload
+          tag="$WRT_CONFIG${WRT_VARIANT:+-$WRT_VARIANT}-$WRT_INFO-$WRT_BRANCH-$WRT_DATE"
+          echo "release_tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "artifact=$tag-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          cp .config "upload/Config-$tag.txt"
+          cp sources.txt upload/
+          if [[ "$WRT_TEST" == true ]]; then
+            exit 0
           fi
 
-      - name: Release Firmware
-        uses: softprops/action-gh-release@master
+          mapfile -t manifests < <(find bin/targets -type f -name '*.manifest')
+          if [[ ${#manifests[@]} == 0 ]]; then
+            echo "::error::No firmware package manifest found"
+            exit 1
+          fi
+          if [[ -n "$WRT_VARIANT" ]]; then
+            [[ ${#manifests[@]} == 1 ]] || { echo "::error::Expected one Athena manifest"; exit 1; }
+            if [[ "$WRT_VARIANT" == NIKKI ]]; then
+              bash "$GITHUB_WORKSPACE/.github/scripts/check-nikki.sh" "${manifests[0]}"
+            fi
+          fi
+          kernel=$(awk '$1 == "kernel" {split($3, v, "~"); print v[1]; exit}' "${manifests[@]}")
+          echo "kernel=$kernel" >> "$GITHUB_OUTPUT"
+          find bin/targets -iregex ".*\(buildinfo\|json\|sha256sums\|packages\)$" -prune -exec rm -rf {} +
+          while IFS= read -r -d '' file; do
+            base=${file##*/}
+            if [[ "$base" == *"$WRT_TARGET"*.* ]]; then
+              name=$WRT_TARGET${base#*"$WRT_TARGET"}
+              base="${name%%.*}${WRT_VARIANT:+-$WRT_VARIANT}-$WRT_INFO-$WRT_BRANCH-$WRT_WIFI-$WRT_DATE.${name#*.}"
+            fi
+            mv "$file" "upload/$base"
+          done < <(find bin/targets -type f -print0)
+          if [[ -n "$WRT_VARIANT" ]]; then
+            for kind in factory sysupgrade; do
+              images=(upload/*jdcloud_re-cs-02-squashfs-"$kind"-*.bin)
+              [[ ${#images[@]} == 1 && -s "${images[0]}" ]] || { echo "::error::Missing or ambiguous $kind image"; exit 1; }
+            done
+          fi
+          (cd upload && sha256sum -- * > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          make clean -j"$(nproc)"
+
+      - name: Upload configuration or firmware
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          tag_name: ${{env.WRT_CONFIG}}-${{env.WRT_INFO}}-${{env.WRT_BRANCH}}-${{env.WRT_DATE}}
-          files: ./wrt/upload/*.*
+          name: ${{steps.package.outputs.artifact}}
+          path: ./wrt/upload/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  release:
+    needs: core
+    if: ${{ !inputs.WRT_TEST && !inputs.WRT_CANDIDATE }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{needs.core.outputs.artifact}}
+          path: upload
+      - name: Verify firmware checksums
+        working-directory: upload
+        run: sha256sum -c SHA256SUMS.txt
+      - name: Release Firmware
+        uses: softprops/action-gh-release@68548d16fef1848a358cdd0ebde4a2d4e623b261
+        with:
+          tag_name: ${{needs.core.outputs.release_tag}}
+          target_commitish: ${{github.sha}}
+          files: upload/*
+          fail_on_unmatched_files: true
+          fail_on_published_release: true
           body: |
-            这是个平台固件包，内含多个设备！
-            请注意选择你需要的设备固件！
-            不要问，刷就完事了！
-
-            全系带开源硬件加速，别问了！
-
-            源码：${{env.WRT_REPO}}
-            分支：${{env.WRT_BRANCH}}
-            提交：${{env.WRT_HASH}}
-
-            配置：${{env.WRT_CONFIG}}
-            平台：${{env.WRT_TARGET}}
-
-            登录地址：${{env.WRT_IP}}
-            登录密码：${{env.WRT_PW}}
-
-            WIFI名称：${{env.WRT_SSID}}
-            WIFI密码：${{env.WRT_WORD}}
-
-            内核版本：${{env.WRT_KVER}}
-            插件列表：${{env.WRT_LIST}}
+            固件配置 ${{inputs.WRT_CONFIG}} ${{inputs.WRT_VARIANT}}
+            内核 ${{needs.core.outputs.kernel}}
+            源码 ${{inputs.WRT_SOURCE}} / ${{inputs.WRT_BRANCH}} @ ${{needs.core.outputs.source_sha}}
+            构建分支 ${{github.ref_name}} @ ${{github.sha}}
+            [构建记录](${{github.server_url}}/${{github.repository}}/actions/runs/${{github.run_id}})
+            管理地址 ${{inputs.WRT_IP}}
+            软件包见 manifest，源码版本见 sources.txt，下载后可用 SHA256SUMS.txt 校验。
 
   cache-rollover:
     name: Roll cache generations
+    permissions:
+      actions: write
+      contents: read
     needs: core
     if: ${{ !inputs.WRT_TEST && needs.core.result == 'success' }}
     runs-on: ubuntu-latest

@@ -2,6 +2,14 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 VIKINGYFY
 
+# Record revisions before extracted package trees lose their Git metadata.
+clone_package() {
+	local repo=$1 branch=$2 path=$3 revision
+	git clone --depth=1 --single-branch --branch "$branch" "https://github.com/$repo.git" "$path" || return 1
+	revision=$(git -C "$path" rev-parse HEAD) || return 1
+	printf 'plugin %s %s %s\n' "$repo" "$branch" "$revision" >> sources.txt
+}
+
 #安装和更新软件包
 UPDATE_PACKAGE() {
 	local PKG_NAME=$1
@@ -32,7 +40,11 @@ UPDATE_PACKAGE() {
 	done
 
 	# 克隆 GitHub 仓库
-	git clone --depth=1 --single-branch --branch $PKG_BRANCH "https://github.com/$PKG_REPO.git" $REPO_PATH
+	if ! clone_package "$PKG_REPO" "$PKG_BRANCH" "$REPO_PATH"; then
+		echo "::warning::Could not fetch $PKG_REPO ($PKG_BRANCH)"
+		printf 'unavailable %s %s\n' "$PKG_REPO" "$PKG_BRANCH" >> sources.txt
+		return 0
+	fi
 
 	# 处理克隆的仓库
 	if [[ "$PKG_SPECIAL" == "pkg" ]]; then
