@@ -104,8 +104,10 @@ MIGRATE_RUST_PACKAGE_HELPERS() {
 		if grep -Fq 'feeds/packages/lang/rust/rust-package.mk' "$makefile"; then
 			# Dynamic Rust binaries also need the target libstd package.
 			sed -i "s/\$(RUST_ARCH_DEPENDS)/\$(RUST_PKG_DEPENDS)/g" "$makefile"
-			# In-tree sources with a lockfile but no vendor tree need registry access.
-			if [[ -f ${makefile%/*}/src/Cargo.lock && ! -d ${makefile%/*}/src/vendor ]] && ! grep -q '^CARGO_PKG_ARGS' "$makefile"; then
+			# QuickFile ships Cargo.lock in its source archive, without a vendor tree.
+			if [[ ( -f ${makefile%/*}/src/Cargo.lock && ! -d ${makefile%/*}/src/vendor ) ||
+				$makefile == ./package/luci-app-quickfile/quickfile/Makefile ]] &&
+				! grep -q '^CARGO_PKG_ARGS' "$makefile"; then
 				sed -i '/^include .*rust-package\.mk$/a CARGO_PKG_ARGS:=--locked' "$makefile"
 			fi
 		fi
