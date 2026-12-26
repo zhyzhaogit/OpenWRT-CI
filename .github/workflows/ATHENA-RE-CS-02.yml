@@ -13,8 +13,21 @@ on:
         default: false
         required: false
         type: boolean
+      CHANNEL:
+        description: '候选版保留 14 天，正式版发布到 Releases。TEST 优先。'
+        type: choice
+        default: candidate
+        options:
+          - candidate
+          - stable
+      SOURCE_SHA:
+        description: '可选，固定 owrt 源码的完整提交 SHA，留空跟随分支。'
+        type: string
+        required: false
 
-permissions: write-all
+permissions:
+  contents: write
+  actions: write
 
 jobs:
   build:
@@ -22,6 +35,9 @@ jobs:
     uses: ./.github/workflows/WRT-CORE.yml
     with:
       WRT_CONFIG: ATHENA-RE-CS-02-WIFI-YES
+      WRT_VARIANT: NIKKI
+      WRT_CANDIDATE: ${{ inputs.CHANNEL != 'stable' }}
+      WRT_SOURCE_SHA: ${{ inputs.SOURCE_SHA }}
       WRT_THEME: argon
       WRT_NAME: zzywifi
       WRT_SSID: OWRT

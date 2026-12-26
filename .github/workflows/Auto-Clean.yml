@@ -4,24 +4,79 @@
 name: Auto-Clean
 
 on:
-  #自动清理：每天早上5点
   schedule:
-    - cron: 13 13 * * *
-  #手动清理
+    - cron: '13 13 * * 0'
   workflow_dispatch:
+    inputs:
+      apply:
+        description: '执行清理（默认仅预览）。标题或正文含 [keep] 的版本永久保留。'
+        type: boolean
+        default: false
 
-permissions: write-all
+permissions:
+  contents: write
+
+concurrency: athena-release-cleanup
 
 jobs:
   auto_clean:
+    if: github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
     runs-on: ubuntu-latest
     steps:
-      - name: Delete old Releases and Workflows
-        uses: ophub/delete-releases-workflows@main
-        with:
-          gh_token: ${{secrets.GITHUB_TOKEN}}
-          delete_releases: true
-          releases_keep_latest: 0
-          delete_tags: true
-          delete_workflows: true
-          workflows_keep_day: 0
+      - name: Retain Athena firmware by variant
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+          from datetime import datetime
+
+          releases = f"repos/{os.environ['GITHUB_REPOSITORY']}/releases"
+          limits = {'FULL': 3, 'NIKKI': 5}
+          pattern = re.compile(
+              r'ATHENA-RE-CS-02-WIFI-YES-(FULL|NIKKI)-VIKINGYFY-owrt-'
+              r'([0-9]{2}\.[0-9]{2}\.[0-9]{2}-[0-9]{2}\.[0-9]{2}\.[0-9]{2})'
+          )
+
+          def variant(release):
+              match = pattern.fullmatch(release['tag_name'])
+              if not match or release['draft'] or release['prerelease'] or not release['published_at']:
+                  return None
+              if any('[keep]' in (release.get(field) or '').lower() for field in ('name', 'body')):
+                  return None
+              try:
+                  datetime.strptime(match[2], '%y.%m.%d-%H.%M.%S')
+              except ValueError:
+                  return None
+              return match[1]
+
+          pages = json.loads(subprocess.check_output([
+              'gh', 'api', '--paginate', '--slurp', releases + '?per_page=100'
+          ]))
+          eligible = {kind: {} for kind in limits}
+          for page in pages:
+              for release in page:
+                  kind = variant(release)
+                  if kind:
+                      eligible[kind][release['id']] = release
+
+          # Delete Release objects only. Preserve Git tags and workflow history.
+          for kind, limit in limits.items():
+              ordered = sorted(eligible[kind].values(), key=lambda r: (r['published_at'], r['id']), reverse=True)
+              print(f'{kind}: {len(ordered)} eligible, retaining {limit} most recent')
+              for release in ordered[limit:]:
+                  tag = release['tag_name']
+                  if os.environ['APPLY'] != 'true':
+                      print(f'Would remove release {tag}')
+                      continue
+                  endpoint = f"{releases}/{release['id']}"
+                  current = json.loads(subprocess.check_output(['gh', 'api', endpoint]))
+                  if current['tag_name'] != tag or current['updated_at'] != release['updated_at'] or variant(current) != kind:
+                      print(f'Skipping changed release {tag}')
+                      continue
+                  subprocess.run(['gh', 'api', '--method', 'DELETE', endpoint], check=True)
+                  print(f'Removed release {tag}')
