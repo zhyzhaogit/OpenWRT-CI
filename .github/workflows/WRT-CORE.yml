@@ -297,13 +297,15 @@ jobs:
             exit 0
           fi
 
-          mapfile -t manifests < <(find bin/targets -type f -name '*.manifest')
+          # Only image manifests live directly under <target>/<subtarget>.
+          # packages/Packages.manifest indexes all available packages.
+          mapfile -t manifests < <(find bin/targets -mindepth 3 -maxdepth 3 -type f -name '*.manifest')
           if [[ ${#manifests[@]} == 0 ]]; then
             echo "::error::No firmware package manifest found"
             exit 1
           fi
           if [[ -n "$WRT_VARIANT" ]]; then
-            [[ ${#manifests[@]} == 1 ]] || { echo "::error::Expected one Athena manifest"; exit 1; }
+            [[ ${#manifests[@]} == 1 ]] || { echo "::error::Expected one Athena manifest, found ${manifests[*]}"; exit 1; }
             if [[ "$WRT_VARIANT" == NIKKI ]]; then
               bash "$GITHUB_WORKSPACE/.github/scripts/check-nikki.sh" "${manifests[0]}"
             fi
